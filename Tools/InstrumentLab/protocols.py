@@ -6,7 +6,9 @@ from struct import pack, unpack
 from media import KCP, RTP, clock
 
 MAX = 8 << 20
-LEGACY = {56, 57, 58, 64, 65, 66, 67}
+SRS_2023 = 86
+SRS_RESTART_TIMEOUT = 4  # Allow for the sender's three-second 114 timeout.
+LEGACY = {56, 57, 58, 64, 65, 66, 67, SRS_2023}
 
 
 def require(ok, message):
@@ -46,6 +48,8 @@ async def listen_control(pair, lab, channel):
             lab.log('rc_switch', channel=channel)
         if cmd == 0x70000000:
             w.write(control(cmd+1, seq=seq))
+        elif lab.preset == SRS_2023 and cmd == 0x201c0:
+            w.write(control(0x201c1, seq=seq))
         elif cmd & 0xffff0000 == 0x20000 and not cmd & 1:
             w.write(control(0x80000010, seq=seq))
 
@@ -71,13 +75,23 @@ async def heartbeat(ctrl, media):
         await aux(media, 64)
 
 
-async def pull(lab, pair, prefix, push):
+async def pull(lab, pair, prefix, push, restart_media=None):
     r, w = pair
+    received = 0
     while True:
         before = clock()
         if not push:
             w.write(pack('<HHI', 114, 0, 0))
-        n, = unpack('<I', await r.readexactly(4))
+        restarting = restart_media is not None and received == 3
+        if restarting:
+            try:
+                n, = unpack('<I', await aio.wait_for(r.readexactly(4), SRS_RESTART_TIMEOUT))
+            except aio.TimeoutError as exc:
+                lab.log('srs_timeout')
+                raise ValueError('450SR-S no 114 reply after 112') from exc
+            require(n, '450SR-S empty frame after 112')
+        else:
+            n, = unpack('<I', await r.readexactly(4))
         if prefix and not n:
             # 150D can reply with an empty length before the first picture.
             # Only the first real access unit has two extra zero words.
@@ -94,7 +108,23 @@ async def pull(lab, pair, prefix, push):
             prefix = False
         require(n <= MAX, 'video size')
         if n:
-            lab.monitor.unit(await r.readexactly(n))
+            data = await r.readexactly(n)
+            if restarting:
+                require(any(nal and nal[0] & 31 == 5 for nal in data.split(b'\0\0\1')[1:]),
+                        '450SR-S expected IDR after 112')
+            lab.monitor.unit(data)
+            if restart_media:
+                received += 1
+                if received == 3:
+                    # Wait for 113 before the next pull. Discard decoder state so
+                    # an old reference picture cannot mask an invalid restart.
+                    await aux(restart_media, 112)
+                    lab.monitor.reset()
+                    lab.log('srs_restart')
+                elif received == 4:
+                    require(lab.monitor.session_frames, '450SR-S undecodable IDR after 112')
+                    lab.log('srs_idr')
+                    restart_media = None
         else:
             lab.empty += 1
         if not push:
@@ -109,29 +139,40 @@ async def pxc(lab, r, w):
     lab.log("probe_accepted")
     wire = lab.wire
     sq, legacy = wire in ('sq', 'sqpush'), lab.preset in LEGACY
+    srs = lab.preset == SRS_2023
     ports107 = wire in ('zeeho', 'tailing', 'pxc107', 'sq', 'sqpush')
     ctrl = await lab.connect(10922)
     await exchange(ctrl, 0x10000)
     info = dict(HUID='CWLAB001', HUName='TL-DASH-V2' if wire == 'tailing' else 'CW-LAB',
                 channel='37603', sdkVersion='0.9.21', pxcVersion='1.0.2',
                 package_name='linux_no_package', supportScreenTouch=False)
+    if srs:
+        info.update(channel='66660724', sdkVersion='0.9.23.4', supportFunction=128,
+                    supportLandscapeAdaptive=True)
     reply = json.loads(await exchange(ctrl, 0x10010, info))
+    if srs:
+        require(reply.get('supportFunction') == 128, '450SR-S expected supportFunction 128')
     signature = reply.get('encryptedHUID', '').encode()
-    if legacy:
-        await exchange(ctrl, 0x10040)
-        await exchange(ctrl, 0x10450)
-        await exchange(ctrl, 0x103e0, {'sn': 'LAB'})
     push = None
-    if not legacy:
+    if not legacy or srs:
         push = await lab.connect(10922)
         await exchange(push, 0x20000)
+    if legacy:
+        commands = push if srs else ctrl
+        await exchange(commands, 0x10040)
+        await exchange(commands, 0x10450)
+        await exchange(commands, 0x103e0, {'sn': 'LAB'})
 
     media = await lab.connect(10711 if ports107 else 10921)
     video = await lab.connect(10920 if wire == 'sqpush' or not ports107 else 10710)
-    config = pack('<HHII20x', lab.width, lab.height, lab.fps, 2)
-    if wire in ('zeeho', 'tailing', 'pxc107') or sq:
-        config += signature
-    await aux(media, 16, config)
+    if srs:
+        # 32-byte capture request plus a synthetic 172-character HUID field.
+        config = pack('<HHII8xI8x', 800, 400, 0, 2, 4_194_304) + b'A' * 171 + b'='
+    else:
+        config = pack('<HHII20x', lab.width, lab.height, lab.fps, 2)
+        if wire in ('zeeho', 'tailing', 'pxc107') or sq:
+            config += signature
+    negotiated = await aux(media, 16, config)
     if sq:
         area = dict(viewAreaConfig=dict(viewAreas=[dict(width=lab.width, height=lab.height)]))
         await aux(media, 96, json.dumps(area).encode())
@@ -139,13 +180,19 @@ async def pxc(lab, r, w):
             data = await lab.connect(10921)
             await aux(data, 16, config[:32])
             await aux(data, 112)
+    elif srs:
+        require(negotiated[:8] == pack('<IHH', 2, 800, 400), '450SR-S expected 800x400 H.264')
+        await aux(media, 112)
+        await aux(media, 112)
     elif legacy:
         await aux(video, 128)
     else:
         await aux(media, 112)
     lab.monitor.negotiated()
     extra = [listen_control(push, lab, 'push')] if push else []
-    extra += [listen_control(ctrl, lab, 'ctrl'), pull(lab, video, wire in ('zeeho', 'pxc107'), wire == 'sqpush')]
+    extra += [listen_control(ctrl, lab, 'ctrl'),
+              pull(lab, video, wire in ('zeeho', 'pxc107'), wire == 'sqpush',
+                   restart_media=media if srs else None)]
     if not legacy:
         extra.append(heartbeat(ctrl, media))
     await together(extra)

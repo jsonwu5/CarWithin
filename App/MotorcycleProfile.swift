@@ -11,7 +11,7 @@ enum MotorcycleProfile: String, CaseIterable {
     case kove800XHard, voge250RR
     case benelli552X2024, benelli552X2024Test2, benelli552X2025, benelli552X2026
     case zontes150D
-    case cfmoto450MT, cfmoto450NK, cfmoto675NK, cfmoto800NKAdvanced
+    case cfmoto450MT, cfmoto450NK, cfmoto450SRS2023, cfmoto675NK, cfmoto800NKAdvanced
 
     case wuyangNWF150, storr500, vogeDS625X, wuyangNWZ150, cfmoto800NK
 
@@ -53,6 +53,7 @@ enum MotorcycleProfile: String, CaseIterable {
             .zongshenRT150E: "赛科龙 RT150E 5 寸",
             .kove650: "凯越 650", .qjSaisai600RS: "钱江 26 款赛 600RS 竞技版",
             .cfmoto450MT: "春风 450MT", .cfmoto450NK: "春风 450NK",
+            .cfmoto450SRS2023: "春风 450SR-S（2023 款）",
             .cfmoto675NK: "春风 675NK", .cfmoto800NKAdvanced: "春风 800NK Advanced",
             .cycloneRC401: "赛科龙 RC401 6.75 寸", .kaiweiT502X: "凯威 T502X 竖屏",
             .cycloneRT250: "赛科龙 RT250 6.75 寸", .qjXiao600: "钱江 骁 600（24 款）",
@@ -85,7 +86,7 @@ enum MotorcycleProfile: String, CaseIterable {
     var motoplayInitialCanvas: (width: Int, height: Int)? {
         switch self {
         case .cfmoto450MT: return (800, 384)
-        case .cfmoto450NK, .cfmoto675NK: return (800, 400)
+        case .cfmoto450NK, .cfmoto450SRS2023, .cfmoto675NK: return (800, 400)
         case .cfmoto800NKAdvanced: return (720, 712)
         case .cfmoto800NK: return (800, 480)
         default: return nil
@@ -218,6 +219,8 @@ enum MotorcycleProfile: String, CaseIterable {
     }
     var instructions: String {
         switch self {
+        case .cfmoto450SRS2023:
+            return CWL("停车后打开仪表的 MotoPlay 手机互联页面，退出春风 App，让 iPhone 加入仪表 Wi-Fi。仪表 IP 留空自动取同网段 .1，或填写实际地址。在 iPhone 预览中操作 CarPlay，确认仪表也能跟随切换应用。")
         case .cycloneRC401:
             return CWL("在仪表打开手机互联，用 iPhone 连接仪表热点。若仪表只能加入手机热点，本档暂不支持该连接方式。")
         case .kaiweiT502X:
@@ -320,6 +323,12 @@ enum MotorcycleProfile: String, CaseIterable {
         if self == .cfmoto800NK {
             return .init(width: width, height: height, fps: 30, bitrate: 3_500_000,
                          label: title, discoversEasyConn: true, pxcVariant: .cfmoto800NK)
+        }
+        if self == .cfmoto450SRS2023 {
+            // The 2023 dash reports 800×400, fps=0, encoder=2 and 4,194,304 bit/s.
+            // Keep negotiating the canvas for other firmware revisions.
+            return .init(width: width, height: height, fps: 30, bitrate: 4_194_304, label: title,
+                         discoversEasyConn: true, pxcVariant: .easyConnLegacy, legacyProfile: .motoplayLandscape)
         }
         if motoplayInitialCanvas != nil {
             return .init(width: width, height: height, fps: 30, bitrate: 6_000_000,

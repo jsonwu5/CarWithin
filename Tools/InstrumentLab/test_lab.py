@@ -1,16 +1,16 @@
 from fractions import Fraction
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock, patch
 import asyncio
 import io
 import json
-from struct import pack
+from struct import pack, unpack_from
 import unittest
 
 import av
 from PIL import Image
-from lab import Lab
+from lab import Lab, PRESETS
 from media import KCP, Monitor, RTP
-from protocols import aux, control, niu
+from protocols import aux, control, niu, pxc
 
 
 def frame(color=120):
@@ -19,7 +19,82 @@ def frame(color=120):
     return data.getvalue()
 
 
+def h264_frames(size=(320, 240), green=140):
+    enc = av.CodecContext.create('libx264', 'w')
+    enc.width, enc.height = size
+    enc.pix_fmt = 'yuv420p'
+    enc.time_base = Fraction(1, 25)
+    enc.options = {'preset': 'ultrafast', 'tune': 'zerolatency', 'sc_threshold': '0'}
+    for i in range(3):
+        image = Image.new('RGB', size, (110+i, green, 50))
+        for packet in enc.encode(av.VideoFrame.from_image(image)):
+            yield bytes(packet)
+
+
 class SessionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_srs_repeated_start(self):
+        self.assertIn(86, PRESETS)
+        idr, delta, third = h264_frames((800, 400))
+        new_page, next_delta, _ = h264_frames((800, 400), green=220)
+        def reader(data):
+            r = asyncio.StreamReader()
+            r.feed_data(data)
+            return r
+
+        for support, restart, failure in [(128, new_page, None), (0, idr, 'supportFunction'),
+                                          (128, delta, 'expected IDR'), (128, b'\0\0\1\x65', 'undecodable IDR'),
+                                          (128, b'', 'empty frame'), (128, None, 'no 114 reply')]:
+            reply = json.dumps({'supportFunction': support}).encode()
+            negotiated = pack('<HHIIHHB', 17, 9, 0, 2, 800, 400, 0)
+            frames = [idr, delta, third]
+            if restart is not None:
+                frames.extend([restart, next_delta])
+            channels = [
+                (10922, control(0x10001) + control(0x10011, reply)),
+                (10922, b''.join(control(cmd) for cmd in (0x20001, 0x10041, 0x10451, 0x103e1, 0x201c0))),
+                (10921, negotiated + pack('<HHI', 113, 0, 0) * 3),
+                (10920, b''.join(pack('<I', len(data)) + data for data in frames)),
+            ]
+            writes = []
+            async def connect(port):
+                expected, data = channels.pop(0)
+                self.assertEqual(port, expected)
+                r = reader(data)
+                if port == 10920 and restart is not None:
+                    r.feed_eof()
+                w = Mock()
+                w.write.side_effect = lambda data: writes.append((port, data))
+                return r, w
+
+            lab = Mock(preset=86, wire='pxc', width=800, height=400, fps=30, connect=connect)
+            lab.monitor = Monitor(lab.log)
+            probe = pxc(lab, reader(control(0x70000010)), Mock(drain=AsyncMock()))
+            if failure:
+                with patch('protocols.SRS_RESTART_TIMEOUT', 0.05), self.assertRaisesRegex(ValueError, failure):
+                    await asyncio.wait_for(probe, 2)
+                if restart is None:
+                    lab.log.assert_any_call('srs_timeout')
+                continue
+            with self.assertRaises(asyncio.IncompleteReadError):
+                await asyncio.wait_for(probe, 2)
+            control_packets = [data for port, data in writes if port == 10922]
+            self.assertEqual([unpack_from('<I', data)[0] for data in control_packets],
+                             [0x10000, 0x10010, 0x20000, 0x10040, 0x10450, 0x103e0, 0x201c1])
+            info = json.loads(control_packets[1][16:])
+            self.assertEqual((info['channel'], info['sdkVersion'], info['supportFunction'],
+                              info['supportLandscapeAdaptive']), ('66660724', '0.9.23.4', 128, True))
+            config = next(data for port, data in writes if port == 10921)
+            self.assertEqual(unpack_from('<HH', config), (16, 204))
+            self.assertEqual(len(config), 8 + 204)
+            self.assertEqual(unpack_from('<HHII8xI', config, 8), (800, 400, 0, 2, 4_194_304))
+            self.assertEqual([(port, unpack_from('<H', data)[0]) for port, data in writes if port != 10922],
+                             [(10921, 16), (10921, 112), (10921, 112)] + [(10920, 114)] * 3 +
+                             [(10921, 112)] + [(10920, 114)] * 3)
+            self.assertEqual((lab.monitor.frames, lab.monitor.session_frames, lab.monitor.errors), (5, 2, 0))
+            # A different page must survive the decoder reset, not just the old IDR.
+            self.assertGreater(lab.monitor.reference.getpixel((40, 40)), 150)
+            lab.log.assert_any_call('srs_idr')
+
     async def test_niu_framing_and_errors(self):
         hello = bytes.fromhex('5aa50006050700346896')
         start = bytes.fromhex('5aa5000a050900000000011cd396') + hello * 2
@@ -154,19 +229,12 @@ class ReceiverTests(unittest.TestCase):
         self.assertEqual(self.m.motion_recovered, 2)
 
     def test_h264_and_missing_idr(self):
-        enc = av.CodecContext.create('libx264', 'w')
-        enc.width, enc.height, enc.pix_fmt = 320, 240, 'yuv420p'
-        enc.time_base = Fraction(1, 25)
-        enc.options = {'preset': 'ultrafast', 'tune': 'zerolatency', 'sc_threshold': '0'}
-        packets = []
-        for i in range(3):
-            image = Image.new('RGB', (320, 240), (110+i, 140, 50))
-            packets.extend(enc.encode(av.VideoFrame.from_image(image)))
-        self.m.unit(bytes(packets[1]))
+        packets = list(h264_frames())
+        self.m.unit(packets[1])
         self.assertEqual(self.m.frames, 0)
         self.m.negotiated()
         for packet in packets:
-            self.m.unit(bytes(packet))
+            self.m.unit(packet)
         self.assertEqual(self.m.frames, 3)
 
     def test_rtp_sequence_wrap_and_loss(self):

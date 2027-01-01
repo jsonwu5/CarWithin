@@ -54,13 +54,13 @@ final class ThinkerRideBLE {
             throw Failure.failed("不应发送空帧")
         } catch is TailingError {}
 
-        let motoplay: [MotorcycleProfile] = [.cfmoto450MT, .cfmoto450NK, .cfmoto675NK, .cfmoto800NKAdvanced]
+        let motoplay: [MotorcycleProfile] = [.cfmoto450MT, .cfmoto450NK, .cfmoto450SRS2023, .cfmoto675NK, .cfmoto800NKAdvanced]
         let profilesByTransport: [(MotorcycleProfile.Transport, Set<MotorcycleProfile>)] = [
             (.easyConn, [.cycloneRC401, .kaiweiT502X, .cycloneRT250, .qjXiao600, .vogeSR250GT, .kymcoH150, .likemoto250, .zontes175V, .cfmoto700MT, .cfmoto800MT, .cfmoto800MTX, .cfmoto675SRR, .benelliTRK, .vogeDS800X,
                          .zontes368E, .zontes368G, .zontes703RR, .qjSRT550, .ns150la, .sundiroNS125LA,
                          .ns150gx25, .wuyangNWG150, .wuyangNWZ150, .nwt150Pro2025, .zongshenRT150E, .ufr150vvl, .qjSaisai600RS, .cfmoto500SR, .vogeSR150C, .voge250RR,
                          .kove800XEasyConn, .kove450RRHighPerf, .benelli552X2024, .benelli552X2024Test2, .benelli552X2025, .benelli552X2026, .zontes150D,
-                         .cfmoto450MT, .cfmoto450NK, .cfmoto675NK, .cfmoto800NKAdvanced, .wuyangNWF150, .storr500, .vogeDS625X, .cfmoto800NK]),
+                         .cfmoto450MT, .cfmoto450NK, .cfmoto450SRS2023, .cfmoto675NK, .cfmoto800NKAdvanced, .wuyangNWF150, .storr500, .vogeDS625X, .cfmoto800NK]),
             (.yunmo, [.kove625X, .moriniXCape1200, .symHusky150, .symCruisym250]),
             (.niu, [.niuNX]),
             (.thinkerRide, [.kove450Rally, .kove800X, .kove450R]),
@@ -102,6 +102,18 @@ final class ThinkerRideBLE {
         let defaultsName = "carwithin-motoplay-test." + UUID().uuidString
         let defaults = UserDefaults(suiteName: defaultsName)!
         defer { defaults.removePersistentDomain(forName: defaultsName) }
+        let sr = MotorcycleProfile.cfmoto450SRS2023
+        let srs = sr.pxcProfile
+        try expect(MotorcycleProfile.allCases.filter { $0.pxcProfile.legacyProfile == .motoplayLandscape } == [sr] &&
+                   srs.width == 800 && srs.height == 400 && srs.fps == 30 && srs.bitrate == 4_194_304 &&
+                   !srs.overridesLegacyCaptureSize && srs.discoversEasyConn,
+                   "2023 450SR-S uses non-touch MotoPlay landscape with a negotiated canvas")
+        sr.rememberMotoplayCanvas(width: 800, height: 384, ssid: "dash-a", defaults: defaults)
+        try expect(sr.motoplaySourceCanvas(ssid: "dash-a", defaults: defaults)?.height == 384 &&
+                   sr.motoplaySourceCanvas(ssid: "dash-b", defaults: defaults)?.height == 400 &&
+                   MotorcycleProfile.cfmoto450NK.motoplaySourceCanvas(ssid: "dash-a", defaults: defaults)?.height == 400 &&
+                   MotorcycleProfile.cfmoto450NK.pxcProfile.bitrate == 6_000_000,
+                   "450SR-S keeps its learned dimensions separate from 450NK")
         let mt450 = MotorcycleProfile.cfmoto450MT
         mt450.rememberMotoplayCanvas(width: 1024, height: 576, ssid: "dash-a", defaults: defaults)
         mt450.rememberMotoplayCanvas(width: 1023, height: 576, ssid: "dash-a", defaults: defaults)

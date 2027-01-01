@@ -35,7 +35,8 @@ xcrun devicectl device process launch --device "$DEVICE" --terminate-existing co
 
 无手机时，在 Mac 运行 `bash Tools/test_dashboard.sh` 检查横竖屏分区、合成和关键帧解码。
 
-- `--all` 遍历当前内置的 82 个可见 Wi-Fi 仪表档位。内置编号取自 ReceiverViewController.HeadUnitOutput。27 已隐藏。23、24、42 依赖 ThinkerRide 蓝牙，诊断启动时仅对指定的 Mac 模拟蓝牙就绪，用临时 UUID 代替外设，不扫描、不配对。报告中标为 thinkerLab。Mac 回连手机 15456 端口，只测视频，不测蓝牙唤醒或实体仪表控制。其他导入的自定义协议不在列表中。
+- `--all` 遍历当前内置的 83 个可见 Wi-Fi 仪表档位。内置编号取自 ReceiverViewController.HeadUnitOutput。27 已隐藏。23、24、42 依赖 ThinkerRide 蓝牙，诊断启动时仅对指定的 Mac 模拟蓝牙就绪，用临时 UUID 代替外设，不扫描、不配对。报告中标为 thinkerLab。Mac 回连手机 15456 端口，只测视频，不测蓝牙唤醒或实体仪表控制。其他导入的自定义协议不在列表中。
+- `--presets 86 --dashboard pattern --seconds 15` 模拟春风 450SR-S（2023 款）的 MotoPlay 双通道握手和重复开流。模拟仪表检查手机返回的 `supportFunction` 为 128，在 10921 端口按 800×400 请求 H.264 画面，随后连续两次发送 112，每次等待 113 应答。通过 10920 端口拉取 3 帧后，再发送一次 112 并重置解码器。核对同一连接下的 `srs_restart` 和 `srs_idr` 事件，确认下一帧为可独立解码的 IDR，之后帧数持续增加。若重开流后首次拉帧 4 秒内未收到长度头，模拟端会记录 `srs_timeout`。仪表标识与签名均为模拟数据，实车出画仍待验证。
 - `--issue-sizes` 按 [NS150GX 25 款 800×350](https://github.com/xmz28/CarWithin/pull/403)、[春风 250SR 使用的 5 寸档](https://github.com/xmz28/CarWithin/issues/398)、[升仕 368G](https://github.com/xmz28/CarWithin/issues/96)、[本田 NS125LA](https://github.com/xmz28/CarWithin/issues/336)、[春风 500SR](https://github.com/xmz28/CarWithin/issues/328) 和凯威 T502X（416×864）的尺寸发起协商。其他命令、时序和固件行为仍为模拟。默认尺寸来自 App 对应档位。
 - `--audio-interruption` 单独模拟后台静音播放器暂停。例如 `--presets 38 53 34 --seconds 23 --background 5 --trace-source --page-check --motion --issue-sizes --audio-interruption`。Debug 版在第 8 秒模拟中断开始并暂停静音播放，第 15 秒模拟中断结束。检查 audioPause 和 audioReturn 之间的手机上报、解码帧和变化数，确认恢复后继续切页。没有触发系统音频中断、Siri、真实通话或蓝牙切换。实测时去掉此选项和自动切页。
 - `--defunct-listener` 用于单独验证监听器失效后的恢复。例如 `--presets 11 38 --defunct-listener --seconds 27 --background 5 --page-check --trace-source --motion --issue-sizes`。有视频输入且启动满 8 秒后，Debug 版向接收器注入一次与 -65569 相同的失败通知。核对 listenerDefunct 发生在后台，随后有 sourceRestored、新解码帧和画面变化。此实验不能复现系统挂起进程本身。

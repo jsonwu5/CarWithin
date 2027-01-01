@@ -20,7 +20,7 @@ WIRES = {'niu', 'pxc', 'pxc107', 'zeeho', 'tailing', 'sq', 'sqpush', 'ey', 'erya
 # Reported capture sizes, distinct from the iPhone source canvas.
 # CarWithin issues #398, #96, #387 / #336 and #328.
 ISSUE_SIZES = {32: (800, 350), 10: (800, 400), 18: (1280, 534), 31: (800, 480), 38: (1024, 515), 85: (416, 864)}
-PRESETS = sorted(set(range(3, 86)) - {27})
+PRESETS = sorted(set(range(3, 87)) - {27})
 
 
 class UDP(aio.DatagramProtocol):
