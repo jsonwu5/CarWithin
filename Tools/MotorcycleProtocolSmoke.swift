@@ -103,6 +103,20 @@ final class ThinkerRideBLE {
         let defaults = UserDefaults(suiteName: defaultsName)!
         defer { defaults.removePersistentDomain(forName: defaultsName) }
         let sr = MotorcycleProfile.cfmoto450SRS2023
+        var handlebar = CfmotoSRSHandlebar()
+        let keys: [(CfmotoSRSHandlebar.Input, CarPlayControl)] = [
+            (.up, .knobPrevious), (.down, .knobNext), (.enter, .select), (.back, .back),
+            (.nextTrack, .knobPrevious), (.previousTrack, .knobNext),
+            (.play, .select), (.pause, .select), (.toggle, .select)
+        ]
+        for (i, pair) in keys.enumerated() {
+            try expect(handlebar.receive(pair.0, at: Double(i)) == pair.1, "450SR-S \(pair.0) → \(pair.1)")
+        }
+        try expect(handlebar.receive(.play, at: 8.05) == nil, "ignore paired toggle/play notifications")
+        try expect(handlebar.receive(.back, at: 8.06) == .back, "different key still works during debounce")
+        try expect(handlebar.receive(.back, at: 8.25) == .back, "intentional second press")
+        handlebar = CfmotoSRSHandlebar()
+        try expect(handlebar.receive(.back, at: 8.26) == .back, "new session forgets prior press")
         let srs = sr.pxcProfile
         try expect(MotorcycleProfile.allCases.filter { $0.pxcProfile.legacyProfile == .motoplayLandscape } == [sr] &&
                    srs.width == 800 && srs.height == 400 && srs.fps == 30 && srs.bitrate == 4_194_304 &&

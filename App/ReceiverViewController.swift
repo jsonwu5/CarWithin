@@ -240,13 +240,13 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private let zeehoAE4iFrameRateControl = ChoiceMenu(items: ZeehoFrameRate.allCases.map(\.title))
     private let zeehoAE4iBitrateControl = ChoiceMenu(items: ZeehoBitrate.allCases.map(\.title))
     private let zeehoAE4iEncodeProfileControl = ChoiceMenu(items: ZeehoEncodeProfile.allCases.map(\.title))
-    private let audioRoutePicker: AVRoutePickerView = {
+    private func makeAudioRoutePicker() -> AVRoutePickerView {
         let picker = AVRoutePickerView()
         picker.prioritizesVideoDevices = false
         picker.widthAnchor.constraint(equalToConstant: 44).isActive = true
         picker.heightAnchor.constraint(equalToConstant: 36).isActive = true
         return picker
-    }()
+    }
     private var selectedZeehoCanvas: ZeehoCanvas {
         ZeehoCanvas(rawValue: zeehoSEPlusCanvasControl.selectedSegmentIndex) ?? .wide
     }
@@ -849,6 +849,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     private var latestProjectionReading: ANTBMSReading?
     private var projectionPhase: String?
     private let handlebarBluetooth = HandlebarBluetoothControl()
+    private var srsRemote: SRSRemoteCommands?
     private let projectionActivityEnabledKey = "projectionActivityEnabled"
     private let projectionActivityDefaultEnabled = false
     private let projectionBatteryOutputKey = "projectionActivityBMSOutput"
@@ -1055,6 +1056,15 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
               defaults.string(forKey: "browserAliasName") == nil else { return }
         defaults.set(80, forKey: "videoOutputPort")
         defaults.set(true, forKey: "browserLocalAlias")
+    }
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        guard let srsRemote, presentedViewController == nil, viewIfLoaded?.window?.isKeyWindow == true else {
+            super.pressesBegan(presses, with: event)
+            return
+        }
+        let remaining = presses.filter { !srsRemote.consume($0) }
+        if !remaining.isEmpty { super.pressesBegan(remaining, with: event) }
     }
 
     override func viewDidLoad() {
@@ -1498,6 +1508,10 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             }
         }
         handlebarBluetooth.onLog = { [weak self] message in self?.log(message) }
+        handlebarBluetooth.onVolumeTap = { [weak self] up in
+            guard let self, self.running, self.outputMode == .cfmoto450SRS2023 else { return }
+            self.log("450SR-S 音量输入 " + (up ? "+" : "-"))
+        }
         handlebarBluetooth.onControl = { [weak self] control in
             guard let self, self.running, self.outputMode != .zeehoAE6 else { return }
             self.log(CWL("蓝牙车把按键") + " → " + control.title)
@@ -3380,6 +3394,7 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
         // A source restart must not forget a pending loss of vehicle power.
         stopPowerObservation(preserveDeadline: preservingProjectionActivity || keepVehicleNavigation)
         handlebarBluetooth.stop()
+        srsRemote = nil
         if !keepVehicleNavigation { stopVehicleProjection() }
         instrumentAutoStartGeneration = UUID()
         instrumentAutoStartSuppressed = allowInstrumentAutoRestart ? nil : instrumentAutoStartEndpoint()?.key
@@ -5238,8 +5253,8 @@ extension ReceiverViewController {
                 let phone = SoundOutput.phone
                 return [SettingsSection(footer: phone.explanation + " 停止 CarPlay 后普通音乐仍无声时，先在这里或控制中心选中耳机，并检查媒体音量。", [
                     .info(CWL("声音输出"), CWL("由 iPhone 输出")),
-                    .info("当前声音路由", audioRouteDescription),
-                    .control("选择耳机或扬声器", icon: ("headphones", .systemOrange), audioRoutePicker)
+                    .info(CWL("当前声音路由"), audioRouteDescription),
+                    .control(CWL("选择耳机或扬声器"), icon: ("headphones", .systemOrange), makeAudioRoutePicker())
                 ])]
             }
             let choices = SoundOutput.allCases.filter { output in
@@ -5358,13 +5373,30 @@ extension ReceiverViewController {
 
     private func refreshHandlebarBluetooth() {
         guard running, modeControl.selectedSegmentIndex == 1, outputMode != .zeehoAE6 else {
+            srsRemote = nil
             handlebarBluetooth.stop(); return
         }
+        let srs = outputMode == .cfmoto450SRS2023
+        let volume = UserDefaults.standard.bool(forKey: handlebarPreference("volume"))
+        let remote = srs && !projectionStyle.standalone && UserDefaults.standard.bool(forKey: handlebarPreference("remote"))
+        if remote, srsRemote == nil {
+            srsRemote = SRSRemoteCommands { [weak self] input, control in
+                guard let self, self.running, self.outputMode == .cfmoto450SRS2023, self.srsRemote != nil else { return }
+                self.log("450SR-S 车把输入 \(input.rawValue) → " + control.title)
+                self.receiver.press(control)
+            }
+        } else if !remote {
+            srsRemote = nil
+        }
         handlebarBluetooth.update(
-            volume: UserDefaults.standard.bool(forKey: handlebarPreference("volume")),
+            volume: volume && (!srs || !projectionStyle.standalone),
             actions: handlebarActions,
             restoreVolume: UserDefaults.standard.object(forKey: handlebarPreference("restoreVolume")) as? Bool ?? true,
             host: view)
+        if srs {
+            let ports = AVAudioSession.sharedInstance().currentRoute.outputs.map { $0.portType.rawValue }.joined(separator: ",")
+            log("450SR-S 车把：音量开关=\(volume)，音量监听=\(handlebarBluetooth.listening)，媒体与方向键=\(remote)，输出=\(ports)")
+        }
     }
 
     private func handlebarPage() -> SettingsPageController {
@@ -5404,6 +5436,20 @@ extension ReceiverViewController {
                 .control(CWL("按键映射"), icon: ("checkmark.circle", .systemBlue), mapping),
                 .control(CWL("音量自动拨回"), icon: ("arrow.uturn.backward.circle", .systemBlue), restore)
             ])]
+            if outputMode == .cfmoto450SRS2023 {
+                let remote = savedSwitch(handlebarPreference("remote")) { [weak self] _ in self?.refreshHandlebarBluetooth() }
+                var route: [SettingsRow] = [
+                    .info(CWL("当前声音路由"), audioRouteDescription),
+                    .control(CWL("选择耳机或扬声器"), icon: ("headphones", .systemOrange), makeAudioRoutePicker())
+                ]
+                if !handlebarBluetooth.hasBluetoothOutput {
+                    route.append(.info(CWL("未检测到蓝牙音频输出"), ""))
+                }
+                sections.insert(SettingsSection(footer: CWL("停车后先配对仪表蓝牙，并选它作为声音输出。打开音量键控制后重新启动投屏，声音由 iPhone 输出。经典模式下单击上下移动，双击上确认，双击下返回。"), route), at: 0)
+                sections.append(SettingsSection(footer: CWL("媒体键由 iOS 分配，可能影响耳机和音乐控制。试长按上、下或确认。前台也支持方向键、回车和退出键。仪表未发送的按键无法直接使用。"), [
+                    .control(CWL("媒体键与方向键"), icon: ("gamecontroller", .systemBlue), remote)
+                ]))
+            }
             if handlebarMapping == .custom {
                 let available: [CarPlayControl?] = [nil] + CarPlayControl.allCases.map(Optional.some)
                 let actions = customHandlebarActions()

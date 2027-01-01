@@ -41,6 +41,7 @@ final class HandlebarBluetoothControl {
     }
 
     var onControl: ((CarPlayControl) -> Void)?
+    var onVolumeTap: ((Bool) -> Void)?
     var onLog: ((String) -> Void)?
 
     private struct VolumeWrite {
@@ -68,6 +69,12 @@ final class HandlebarBluetoothControl {
     private var actions: Actions = .navigation
     private var pendingVolumeTap: (id: UUID, up: Bool, work: DispatchWorkItem)?
 
+    private var bluetoothOutput: AVAudioSessionPortDescription? {
+        audio.currentRoute.outputs.first { $0.portType == .bluetoothA2DP || $0.portType == .bluetoothHFP }
+    }
+    var hasBluetoothOutput: Bool { bluetoothOutput != nil }
+    var listening: Bool { volumeObservation != nil && hasCurrentRoute }
+
     func update(volume: Bool, actions: Actions, restoreVolume: Bool, host: UIView) {
         if self.actions != actions {
             pendingVolumeTap?.work.cancel()
@@ -75,8 +82,7 @@ final class HandlebarBluetoothControl {
             self.actions = actions
         }
         guard volume else { stop(); return }
-        let outputs = audio.currentRoute.outputs
-        let route = outputs.first { $0.portType == .bluetoothA2DP || $0.portType == .bluetoothHFP }
+        let route = bluetoothOutput
         if route == nil, siriProbe != nil {
             clearVolumeRestore()
             logSiriAudioState()
@@ -271,6 +277,7 @@ final class HandlebarBluetoothControl {
     }
 
     private func handleVolumeTap(up: Bool) {
+        onVolumeTap?(up)
         let single = actions.values[up ? .up : .down]
         let double = actions.values[up ? .doubleUp : .doubleDown]
         if let previous = pendingVolumeTap {
