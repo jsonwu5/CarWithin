@@ -1,6 +1,144 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import Foundation
 
+/// Turns the raw system-volume notifications produced by the 450SR-S rocker
+/// into one logical gesture. Confirmation and rapid duplicate reports arrive as
+/// short same-direction bursts, so they must be collapsed before a double-tap
+/// can be recognized.
+struct HandlebarTapDetector {
+    enum Output: Equatable {
+        case single(up: Bool)
+        case double(up: Bool)
+        case confirm
+    }
+
+    struct Configuration: Equatable {
+        var doubleWindow: TimeInterval
+        var burstGap: TimeInterval?
+        var confirmCount: Int
+        var burstQuiet: TimeInterval
+        var confirmWindow: TimeInterval
+        var recognizesConfirm: Bool
+
+        static let standard = Self(
+            doubleWindow: 0.28, burstGap: nil, confirmCount: 0,
+            burstQuiet: 0, confirmWindow: 0, recognizesConfirm: false)
+
+        static let cfmoto450SRS = Self(
+            doubleWindow: 0.24, burstGap: 0.045, confirmCount: 3,
+            burstQuiet: 0.16, confirmWindow: 0.06, recognizesConfirm: true)
+    }
+
+    private struct Candidate {
+        let up: Bool
+        let first: TimeInterval
+        var last: TimeInterval
+        var count: Int
+        var burst: Bool
+        let allowsDouble: Bool
+    }
+
+    let configuration: Configuration
+    private var candidate: Candidate?
+
+    init(_ configuration: Configuration = .standard) {
+        self.configuration = configuration
+    }
+
+    mutating func receive(up: Bool, at time: TimeInterval, allowsDouble: Bool) -> [Output] {
+        var outputs = tick(at: time)
+        guard var current = candidate else {
+            candidate = Candidate(
+                up: up, first: time, last: time, count: 1, burst: false,
+                allowsDouble: allowsDouble)
+            return outputs
+        }
+
+        let gap = time - current.last
+        if current.burst {
+            if current.up == up, gap < configuration.burstQuiet {
+                current.last = time
+                candidate = current
+            } else {
+                candidate = Candidate(
+                    up: up, first: time, last: time, count: 1, burst: false,
+                    allowsDouble: allowsDouble)
+            }
+            return outputs
+        }
+
+        if current.up == up, let burstGap = configuration.burstGap,
+           configuration.recognizesConfirm, gap <= burstGap {
+            current.count += 1
+            current.last = time
+            if current.count >= configuration.confirmCount {
+                current.burst = true
+                outputs.append(.confirm)
+            }
+            candidate = current
+            return outputs
+        }
+
+        if current.up == up, current.allowsDouble, gap <= configuration.doubleWindow {
+            candidate = nil
+            outputs.append(.double(up: up))
+            return outputs
+        }
+
+        // A change of direction ends the previous candidate immediately. The
+        // new direction still waits for its own double-tap decision.
+        outputs.append(.single(up: current.up))
+        candidate = Candidate(
+            up: up, first: time, last: time, count: 1, burst: false,
+            allowsDouble: allowsDouble)
+        return outputs
+    }
+
+    mutating func tick(at time: TimeInterval) -> [Output] {
+        guard var current = candidate else { return [] }
+        if current.burst {
+            if time - current.last >= configuration.burstQuiet {
+                candidate = nil
+            }
+            return []
+        }
+
+        if current.count > 1, let burstGap = configuration.burstGap,
+           time - current.last >= burstGap {
+            // Two very close reports without the third one that identifies a
+            // confirmation key are one noisy press, not a double-tap.
+            current.count = 1
+            current.last = current.first
+            candidate = current
+        }
+
+        let window = current.allowsDouble
+            ? configuration.doubleWindow
+            : configuration.confirmWindow
+        if window == 0 || time - current.last >= window {
+            candidate = nil
+            return [.single(up: current.up)]
+        }
+        return []
+    }
+
+    var nextDeadline: TimeInterval? {
+        guard let current = candidate else { return nil }
+        if current.burst { return current.last + configuration.burstQuiet }
+        if current.count > 1, let burstGap = configuration.burstGap {
+            return current.last + burstGap
+        }
+        let window = current.allowsDouble
+            ? configuration.doubleWindow
+            : configuration.confirmWindow
+        return current.last + window
+    }
+
+    var isSuppressingBurst: Bool {
+        candidate?.burst == true
+    }
+}
+
 /// 450SR family AVRCP observations (OpenCFLink, BikeProfile.kt, CFDL16).
 /// These are directions on the physical rocker, not track navigation on the phone.
 struct CfmotoSRSHandlebar {

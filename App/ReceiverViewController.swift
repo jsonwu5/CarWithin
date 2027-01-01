@@ -1508,9 +1508,9 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             }
         }
         handlebarBluetooth.onLog = { [weak self] message in self?.log(message) }
-        handlebarBluetooth.onVolumeTap = { [weak self] up in
+        handlebarBluetooth.onVolumeTap = { [weak self] up, delta in
             guard let self, self.running, self.outputMode == .cfmoto450SRS2023 else { return }
-            self.log("450SR-S 音量输入 " + (up ? "+" : "-"))
+            self.log("450SR-S 音量输入 " + (up ? "+" : "-") + " \(Int((abs(delta) * 100).rounded()))%")
         }
         handlebarBluetooth.onControl = { [weak self] control in
             guard let self, self.running, self.outputMode != .zeehoAE6 else { return }
@@ -5392,10 +5392,12 @@ extension ReceiverViewController {
             volume: volume && (!srs || !projectionStyle.standalone),
             actions: handlebarActions,
             restoreVolume: UserDefaults.standard.object(forKey: handlebarPreference("restoreVolume")) as? Bool ?? true,
+            tapConfiguration: srs ? .cfmoto450SRS : .standard,
+            restoreAfterGesture: srs,
             host: view)
         if srs {
             let ports = AVAudioSession.sharedInstance().currentRoute.outputs.map { $0.portType.rawValue }.joined(separator: ",")
-            log("450SR-S 车把：音量开关=\(volume)，音量监听=\(handlebarBluetooth.listening)，媒体与方向键=\(remote)，输出=\(ports)")
+            log("450SR-S 车把：音量开关=\(volume)，音量监听=\(handlebarBluetooth.listening)，媒体与方向键=\(remote)，双击窗口=\(Int(HandlebarTapDetector.Configuration.cfmoto450SRS.doubleWindow * 1000))ms，输出=\(ports)")
         }
     }
 

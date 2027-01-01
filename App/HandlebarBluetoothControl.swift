@@ -41,7 +41,7 @@ final class HandlebarBluetoothControl {
     }
 
     var onControl: ((CarPlayControl) -> Void)?
-    var onVolumeTap: ((Bool) -> Void)?
+    var onVolumeTap: ((Bool, Float) -> Void)?
     var onLog: ((String) -> Void)?
 
     private struct VolumeWrite {
@@ -67,7 +67,11 @@ final class HandlebarBluetoothControl {
     private var lastVolumeSample: Float?
     private var lastAudioState: String?
     private var actions: Actions = .navigation
-    private var pendingVolumeTap: (id: UUID, up: Bool, work: DispatchWorkItem)?
+    private var tapDetector = HandlebarTapDetector()
+    private var tapConfiguration = HandlebarTapDetector.Configuration.standard
+    private var tapDeadline: DispatchWorkItem?
+    private var tapGeneration = UUID()
+    private var restoresAfterGesture = false
 
     private var bluetoothOutput: AVAudioSessionPortDescription? {
         audio.currentRoute.outputs.first { $0.portType == .bluetoothA2DP || $0.portType == .bluetoothHFP }
@@ -75,12 +79,19 @@ final class HandlebarBluetoothControl {
     var hasBluetoothOutput: Bool { bluetoothOutput != nil }
     var listening: Bool { volumeObservation != nil && hasCurrentRoute }
 
-    func update(volume: Bool, actions: Actions, restoreVolume: Bool, host: UIView) {
-        if self.actions != actions {
-            pendingVolumeTap?.work.cancel()
-            pendingVolumeTap = nil
+    func update(
+        volume: Bool, actions: Actions, restoreVolume: Bool,
+        tapConfiguration: HandlebarTapDetector.Configuration = .standard,
+        restoreAfterGesture: Bool = false, host: UIView
+    ) {
+        if self.actions != actions || self.tapConfiguration != tapConfiguration {
+            cancelTapDeadline()
+            restorePendingVolume()
+            tapDetector = HandlebarTapDetector(tapConfiguration)
+            self.tapConfiguration = tapConfiguration
             self.actions = actions
         }
+        restoresAfterGesture = restoreAfterGesture
         guard volume else { stop(); return }
         let route = bluetoothOutput
         if route == nil, siriProbe != nil {
@@ -91,8 +102,8 @@ final class HandlebarBluetoothControl {
         if routeID != route?.uid {
             if siriProbe != nil {
                 clearVolumeRestore()
-                pendingVolumeTap?.work.cancel()
-                pendingVolumeTap = nil
+                cancelTapDeadline()
+                tapDetector = HandlebarTapDetector(tapConfiguration)
                 lastVolumeSample = audio.outputVolume
             } else {
                 stop()
@@ -205,14 +216,15 @@ final class HandlebarBluetoothControl {
     }
 
     func stop() {
+        restorePendingVolume()
         endSiriProbe()
         routeID = nil
         observationID = UUID()
         clearVolumeRestore()
         volumeObservation?.invalidate()
         volumeObservation = nil
-        pendingVolumeTap?.work.cancel()
-        pendingVolumeTap = nil
+        cancelTapDeadline()
+        tapDetector = HandlebarTapDetector(tapConfiguration)
     }
 
     private var hasCurrentRoute: Bool {
@@ -239,8 +251,8 @@ final class HandlebarBluetoothControl {
             volumeWrite = nil
             return
         }
-        if let anchor { restore(to: anchor) }
-        handleVolumeTap(up: new > old)
+        if anchor != nil, !restoresAfterGesture { restorePendingVolume() }
+        handleVolumeTap(up: new > old, delta: new - old)
     }
 
     private func restore(to target: Float) {
@@ -276,30 +288,64 @@ final class HandlebarBluetoothControl {
         (view as? UISlider) ?? view.subviews.lazy.compactMap { self.findSlider(in: $0) }.first
     }
 
-    private func handleVolumeTap(up: Bool) {
-        onVolumeTap?(up)
-        let single = actions.values[up ? .up : .down]
-        let double = actions.values[up ? .doubleUp : .doubleDown]
-        if let previous = pendingVolumeTap {
-            previous.work.cancel()
-            pendingVolumeTap = nil
-            if previous.up == up, let double {
-                onControl?(double)
-                return
-            }
-            if let previousSingle = actions.values[previous.up ? .up : .down] { onControl?(previousSingle) }
-        }
-        guard double != nil else {
-            if let single { onControl?(single) }
+    private func handleVolumeTap(up: Bool, delta: Float) {
+        onVolumeTap?(up, delta)
+        let allowsDouble = actions.values[up ? .doubleUp : .doubleDown] != nil
+        if !allowsDouble, !tapConfiguration.recognizesConfirm {
+            cancelTapDeadline()
+            tapDetector = HandlebarTapDetector(tapConfiguration)
+            if let single = actions.values[up ? .up : .down] { onControl?(single) }
+            restorePendingVolume()
             return
         }
-        let id = UUID()
+        let now = ProcessInfo.processInfo.systemUptime
+        let outputs = tapDetector.receive(up: up, at: now, allowsDouble: allowsDouble)
+        dispatch(outputs)
+        scheduleTapDeadline()
+    }
+
+    private func scheduleTapDeadline() {
+        cancelTapDeadline()
+        guard let deadline = tapDetector.nextDeadline else { return }
+        let delay = max(0, deadline - ProcessInfo.processInfo.systemUptime)
+        let generation = UUID()
+        tapGeneration = generation
         let work = DispatchWorkItem { [weak self] in
-            guard let self, self.pendingVolumeTap?.id == id else { return }
-            self.pendingVolumeTap = nil
-            if self.hasCurrentRoute, let single { self.onControl?(single) }
+            guard let self, self.tapGeneration == generation else { return }
+            self.tapDeadline = nil
+            let wasBurst = self.tapDetector.isSuppressingBurst
+            self.dispatch(self.tapDetector.tick(at: ProcessInfo.processInfo.systemUptime))
+            if wasBurst, self.tapDetector.nextDeadline == nil {
+                self.restorePendingVolume()
+            }
+            self.scheduleTapDeadline()
         }
-        pendingVolumeTap = (id, up, work)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.28, execute: work)
+        tapDeadline = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    private func cancelTapDeadline() {
+        tapDeadline?.cancel()
+        tapDeadline = nil
+        tapGeneration = UUID()
+    }
+
+    private func dispatch(_ outputs: [HandlebarTapDetector.Output]) {
+        for output in outputs {
+            switch output {
+            case let .single(up):
+                if let control = actions.values[up ? .up : .down] { onControl?(control) }
+            case let .double(up):
+                if let control = actions.values[up ? .doubleUp : .doubleDown] { onControl?(control) }
+            case .confirm:
+                onControl?(.select)
+            }
+        }
+        if !outputs.isEmpty { restorePendingVolume() }
+    }
+
+    private func restorePendingVolume() {
+        guard restoresAfterGesture, let anchor else { return }
+        restore(to: anchor)
     }
 }
