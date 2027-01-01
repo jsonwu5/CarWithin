@@ -1508,9 +1508,12 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
             }
         }
         handlebarBluetooth.onLog = { [weak self] message in self?.log(message) }
-        handlebarBluetooth.onVolumeTap = { [weak self] up, delta in
+        handlebarBluetooth.onVolumeTap = { [weak self] up, old, new in
             guard let self, self.running, self.outputMode == .cfmoto450SRS2023 else { return }
-            self.log("450SR-S 音量输入 " + (up ? "+" : "-") + " \(Int((abs(delta) * 100).rounded()))%")
+            let before = Int((old * 100).rounded())
+            let after = Int((new * 100).rounded())
+            let percent = abs(after - before)
+            self.log("450SR-S 音量输入 " + (up ? "+" : "-") + " \(percent)%（\(before)% → \(after)%）")
         }
         handlebarBluetooth.onControl = { [weak self] control in
             guard let self, self.running, self.outputMode != .zeehoAE6 else { return }

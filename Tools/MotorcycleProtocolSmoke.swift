@@ -150,6 +150,22 @@ final class ThinkerRideBLE {
                    "even without a double mapping, confirmation waits briefly for a burst")
         try expect(noDouble.tick(at: 40.061) == [.single(up: true)],
                    "without a double mapping a normal tap remains responsive")
+        var magnitude = HandlebarTapDetector(.cfmoto450SRS)
+        try expect(magnitude.receive(up: true, delta: 0.10, at: 50, allowsDouble: true).isEmpty,
+                   "one 10 percent volume step remains a pending single-tap")
+        magnitude = HandlebarTapDetector(.cfmoto450SRS)
+        try expect(magnitude.receive(up: true, delta: 0.15, at: 51, allowsDouble: true) == [.double(up: true)],
+                   "one consolidated 15 percent increase identifies a double-up")
+        magnitude = HandlebarTapDetector(.cfmoto450SRS)
+        try expect(magnitude.receive(up: false, delta: -0.15, at: 52, allowsDouble: true) == [.double(up: false)],
+                   "one consolidated 15 percent decrease identifies a double-down")
+        magnitude = HandlebarTapDetector(.cfmoto450SRS)
+        try expect(magnitude.receive(up: true, delta: 0.25, at: 53, allowsDouble: true) == [.confirm],
+                   "one consolidated 25 percent increase identifies a confirmation key")
+        magnitude = HandlebarTapDetector(.cfmoto450SRS)
+        try expect(magnitude.receive(up: true, delta: 0.15, at: 54, allowsDouble: false).isEmpty &&
+                   magnitude.tick(at: 54.061) == [.single(up: true)],
+                   "large increase without a double mapping stays a single command")
         let srs = sr.pxcProfile
         try expect(MotorcycleProfile.allCases.filter { $0.pxcProfile.legacyProfile == .motoplayLandscape } == [sr] &&
                    srs.width == 800 && srs.height == 400 && srs.fps == 30 && srs.bitrate == 4_194_304 &&

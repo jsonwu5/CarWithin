@@ -2,9 +2,9 @@
 import Foundation
 
 /// Turns the raw system-volume notifications produced by the 450SR-S rocker
-/// into one logical gesture. Confirmation and rapid duplicate reports arrive as
-/// short same-direction bursts, so they must be collapsed before a double-tap
-/// can be recognized.
+/// into one logical gesture. Depending on restore timing, the dashboard either
+/// emits a short notification burst or coalesces a double/confirm into one
+/// larger volume change.
 struct HandlebarTapDetector {
     enum Output: Equatable {
         case single(up: Bool)
@@ -19,14 +19,18 @@ struct HandlebarTapDetector {
         var burstQuiet: TimeInterval
         var confirmWindow: TimeInterval
         var recognizesConfirm: Bool
+        var doubleDelta: Float?
+        var confirmDelta: Float?
 
         static let standard = Self(
             doubleWindow: 0.28, burstGap: nil, confirmCount: 0,
-            burstQuiet: 0, confirmWindow: 0, recognizesConfirm: false)
+            burstQuiet: 0, confirmWindow: 0, recognizesConfirm: false,
+            doubleDelta: nil, confirmDelta: nil)
 
         static let cfmoto450SRS = Self(
             doubleWindow: 0.24, burstGap: 0.045, confirmCount: 3,
-            burstQuiet: 0.16, confirmWindow: 0.06, recognizesConfirm: true)
+            burstQuiet: 0.16, confirmWindow: 0.06, recognizesConfirm: true,
+            doubleDelta: 0.125, confirmDelta: 0.225)
     }
 
     private struct Candidate {
@@ -45,8 +49,28 @@ struct HandlebarTapDetector {
         self.configuration = configuration
     }
 
-    mutating func receive(up: Bool, at time: TimeInterval, allowsDouble: Bool) -> [Output] {
+    mutating func receive(
+        up: Bool, delta: Float = 0, at time: TimeInterval, allowsDouble: Bool
+    ) -> [Output] {
         var outputs = tick(at: time)
+        let magnitude = abs(delta)
+        let magnitudeOutput: Output?
+        if up, let confirmDelta = configuration.confirmDelta, magnitude >= confirmDelta {
+            magnitudeOutput = .confirm
+        } else if allowsDouble, let doubleDelta = configuration.doubleDelta,
+                  magnitude >= doubleDelta {
+            magnitudeOutput = .double(up: up)
+        } else {
+            magnitudeOutput = nil
+        }
+        if let magnitudeOutput {
+            if let current = candidate, !current.burst {
+                outputs.append(.single(up: current.up))
+            }
+            candidate = nil
+            outputs.append(magnitudeOutput)
+            return outputs
+        }
         guard var current = candidate else {
             candidate = Candidate(
                 up: up, first: time, last: time, count: 1, burst: false,

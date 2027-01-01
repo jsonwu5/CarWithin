@@ -41,7 +41,7 @@ final class HandlebarBluetoothControl {
     }
 
     var onControl: ((CarPlayControl) -> Void)?
-    var onVolumeTap: ((Bool, Float) -> Void)?
+    var onVolumeTap: ((Bool, Float, Float) -> Void)?
     var onLog: ((String) -> Void)?
 
     private struct VolumeWrite {
@@ -252,7 +252,7 @@ final class HandlebarBluetoothControl {
             return
         }
         if anchor != nil, !restoresAfterGesture { restorePendingVolume() }
-        handleVolumeTap(up: new > old, delta: new - old)
+        handleVolumeTap(up: new > old, old: old, new: new)
     }
 
     private func restore(to target: Float) {
@@ -288,8 +288,9 @@ final class HandlebarBluetoothControl {
         (view as? UISlider) ?? view.subviews.lazy.compactMap { self.findSlider(in: $0) }.first
     }
 
-    private func handleVolumeTap(up: Bool, delta: Float) {
-        onVolumeTap?(up, delta)
+    private func handleVolumeTap(up: Bool, old: Float, new: Float) {
+        let delta = new - old
+        onVolumeTap?(up, old, new)
         let allowsDouble = actions.values[up ? .doubleUp : .doubleDown] != nil
         if !allowsDouble, !tapConfiguration.recognizesConfirm {
             cancelTapDeadline()
@@ -299,7 +300,8 @@ final class HandlebarBluetoothControl {
             return
         }
         let now = ProcessInfo.processInfo.systemUptime
-        let outputs = tapDetector.receive(up: up, at: now, allowsDouble: allowsDouble)
+        let outputs = tapDetector.receive(
+            up: up, delta: delta, at: now, allowsDouble: allowsDouble)
         dispatch(outputs)
         scheduleTapDeadline()
     }
@@ -336,8 +338,12 @@ final class HandlebarBluetoothControl {
             case let .single(up):
                 if let control = actions.values[up ? .up : .down] { onControl?(control) }
             case let .double(up):
-                if let control = actions.values[up ? .doubleUp : .doubleDown] { onControl?(control) }
+                if let control = actions.values[up ? .doubleUp : .doubleDown] {
+                    onLog?("车把双击识别 → " + control.title)
+                    onControl?(control)
+                }
             case .confirm:
+                onLog?("车把确认键识别 → " + CarPlayControl.select.title)
                 onControl?(.select)
             }
         }
