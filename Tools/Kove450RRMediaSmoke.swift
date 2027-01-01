@@ -3,6 +3,7 @@ import CoreImage
 import VideoToolbox
 
 enum PxcConnection {
+    enum LegacyProfile { case legacy, nkAdvanced, motoplayLandscape }
     enum Variant { case standard, standardHeartbeat, storr500, ns150la, ns125la, ns150gx25, yilianTravel, qj600RS, ufr150vvl, easyConnLegacy, zontes150D, cfmoto800MTX, voge250RR, nwt150Pro2025, cfmoto800NK, rc401 }
 }
 struct CfmotoProfile {
@@ -13,7 +14,7 @@ struct CfmotoProfile {
     var acknowledgesInstrumentLog = false
     var requiresFreshVideoAfterCodecFailure = false
     var packageOverride: String? = nil
-    var usesAdvancedEasyConnProfile = false
+    var legacyProfile: PxcConnection.LegacyProfile = .legacy
     var overridesLegacyCaptureSize = false
     var overridesPhoneSourceSize = false
 }

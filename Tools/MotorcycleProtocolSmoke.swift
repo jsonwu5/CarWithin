@@ -11,6 +11,7 @@ private final class Box<T>: @unchecked Sendable {
     func set(_ value: T) { lock.lock(); self.value = value; lock.unlock() }
 }
 enum PxcConnection {
+    enum LegacyProfile { case legacy, nkAdvanced, motoplayLandscape }
     enum Variant { case standard, standardHeartbeat, storr500, ns150la, ns125la, ns150gx25, yilianTravel, qj600RS, ufr150vvl, easyConnLegacy, zontes150D, cfmoto800MTX, voge250RR, nwt150Pro2025, cfmoto800NK, rc401 }
 }
 struct CfmotoProfile {
@@ -21,7 +22,7 @@ struct CfmotoProfile {
     var acknowledgesInstrumentLog = false
     var requiresFreshVideoAfterCodecFailure = false
     var packageOverride: String? = nil
-    var usesAdvancedEasyConnProfile = false
+    var legacyProfile: PxcConnection.LegacyProfile = .legacy
     var overridesLegacyCaptureSize = false
     var overridesPhoneSourceSize = false
 }
@@ -96,7 +97,7 @@ final class ThinkerRideBLE {
                    "OpenCfMoto engine remains limited to explicit 552X and MotoPlay presets")
         try expect(motoplay.allSatisfy { $0.isExperimental && $0.defaultAddress.isEmpty && $0.autoStartPxcProfile == nil },
                    "MotoPlay profiles are opt-in and require a verified vehicle hotspot")
-        try expect(MotorcycleProfile.allCases.filter { $0.pxcProfile.usesAdvancedEasyConnProfile } == [.cfmoto800NKAdvanced],
+        try expect(MotorcycleProfile.allCases.filter { $0.pxcProfile.legacyProfile == .nkAdvanced } == [.cfmoto800NKAdvanced],
                    "800NK Advanced selects the distinct CFDL26 profile")
         let defaultsName = "carwithin-motoplay-test." + UUID().uuidString
         let defaults = UserDefaults(suiteName: defaultsName)!
@@ -124,7 +125,7 @@ final class ThinkerRideBLE {
         try expect(nk800.menuTitle == nk800.title && nk800.defaultAddress.isEmpty &&
                    nkProfile.width == 800 && nkProfile.height == 480 && nkProfile.bitrate == 3_500_000 &&
                    nkProfile.pxcVariant == .cfmoto800NK && nkProfile.discoversEasyConn &&
-                   !nkProfile.usesAdvancedEasyConnProfile, "800NK small screen uses the CRCP preset")
+                   nkProfile.legacyProfile == .legacy, "800NK small screen uses the CRCP preset")
         nk800.rememberMotoplayCanvas(width: 800, height: 472, ssid: "dash-a", defaults: defaults)
         nk800.rememberMotoplayCanvas(width: 1920, height: 1920, ssid: "dash-a", defaults: defaults)
         try expect(nk800.motoplaySourceCanvas(ssid: "dash-a", defaults: defaults)?.height == 480,

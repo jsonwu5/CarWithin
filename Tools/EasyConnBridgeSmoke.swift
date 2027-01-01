@@ -35,12 +35,66 @@ private final class ResultBox: @unchecked Sendable {
         setbuf(stdout, nil)
         // Hard overall timeout also catches accidental deadlock in start/stop, not merely network reads.
         DispatchQueue.global().asyncAfter(deadline: .now() + 90) { fputs("FAIL adapter timeout\n", stderr); exit(2) }
+        try repeatedStart()
         for round in 1...4 {
             try runRound()
             print("PASS reconnect round \(round): fresh handshake, canvas, frame bytes and port release")
         }
         try cancelDuringProbe()
     }
+    // Drive the production adapter directly to make the 10921/10920 race
+    // deterministic. The full TCP transcript below covers the engine and sockets.
+    static func repeatedStart() throws {
+        let bridge = EasyConnLegacyBridge(localIP: "198.18.0.1", targetIP: "198.18.0.2", port: 10930,
+            phone: TailingPhoneInfo(), profile: .motoplayLandscape, bitrate: 4_194_304, log: { _ in })
+        defer { bridge.close() }
+        let idr = Data([0, 0, 0, 1, 0x65, 1])
+        let delta = Data([0, 0, 0, 1, 0x41, 2])
+
+        func pull(_ expected: Data?, timeout: TimeInterval = 2) -> DispatchSemaphore {
+            let done = DispatchSemaphore(value: 0)
+            Task.detached {
+                let frame = await bridge.nextFrame(timeout: timeout)
+                if frame?.accessUnit == expected { done.signal() }
+            }
+            return done
+        }
+
+        bridge.resynchronize()
+        bridge.resynchronize()
+        for data in [idr, delta, delta] {
+            let done = pull(data)
+            try bridge.waitForH264Request()
+            try expect(bridge.needsKeyframe == (data == idr), "initial IDR then ordinary pulls")
+            try expect(bridge.sendH264(data, keyframe: data == idr), "one frame per pull")
+            try expect(done.wait(timeout: .now() + 1) == .success, "pull delivered")
+        }
+
+        // A third 112 arrives after three frames, with a P frame in flight.
+        let pending = pull(idr)
+        try bridge.waitForH264Request()
+        bridge.resynchronize()
+        try expect(!bridge.sendH264(delta, keyframe: false), "reject P frame racing with 112")
+        try expect(!bridge.sendH264(delta, keyframe: true), "a sync flag alone cannot reopen the IDR gate")
+        try bridge.waitForH264Request()
+        try expect(bridge.needsKeyframe, "still owe the original 114 a fresh IDR")
+        try expect(bridge.sendH264(idr, keyframe: true), "IDR accepted without another 114")
+        try expect(pending.wait(timeout: .now() + 1) == .success, "pending pull resumed with IDR")
+        try expect(!bridge.needsKeyframe && !bridge.sendH264(delta, keyframe: false), "no surplus pull")
+
+        let expired = pull(nil, timeout: 0.05)
+        try expect(expired.wait(timeout: .now() + 1) == .success, "unanswered pull expires")
+        try expect(bridge.needsKeyframe && !bridge.sendH264(idr, keyframe: true), "expired pull removed")
+        let stopped = pull(nil)
+        try bridge.waitForH264Request()
+        bridge.mediaStopped()
+        try expect(stopped.wait(timeout: .now() + 1) == .success, "media stop cancels pending pull")
+        let closing = pull(nil)
+        try bridge.waitForH264Request()
+        bridge.close()
+        try expect(closing.wait(timeout: .now() + 1) == .success, "bridge close cancels pending pull")
+    }
+
     static func cancelDuringProbe() throws {
         let bridge = EasyConnLegacyBridge(localIP: "198.18.0.1", targetIP: "198.18.0.2", port: 10931,
             phone: TailingPhoneInfo(), log: { print($0) })

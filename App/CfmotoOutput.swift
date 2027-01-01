@@ -25,7 +25,7 @@ struct CfmotoProfile: Equatable {
     var requiresFreshVideoAfterCodecFailure = false
     /// 覆盖探测/身份回包里的 packageName（部分亿连车机只认特定包名）。
     var packageOverride: String? = nil
-    var usesAdvancedEasyConnProfile = false
+    var legacyProfile: PxcConnection.LegacyProfile = .legacy
     var overridesLegacyCaptureSize = false
     var overridesPhoneSourceSize = false
 
@@ -274,7 +274,7 @@ final class CfmotoOutput {
                                              acknowledgesInstrumentLog: profile.acknowledgesInstrumentLog,
                                              packageOverride: profile.packageOverride,
                                              legacyCaptureSize: legacyCaptureSize,
-                                             usesAdvancedEasyConnProfile: profile.usesAdvancedEasyConnProfile,
+                                             legacyProfile: profile.legacyProfile, legacyBitrate: profile.bitrate,
                                              instrumentTouchEnabled: instrumentTouchEnabled, log: onLog)
                     conn.onTouch = { [weak self] points in self?.onTouch?(points) }
                     guard installConnection(conn) else { break }
@@ -300,7 +300,7 @@ final class CfmotoOutput {
                             // 极核逻辑：用仪表报的 fps，码率按 2.5 Mbit/s @25 FPS 线性换算。
                             // 例：仪表报 25 → 2.5 Mbit/s，报 30 → 3.0 Mbit/s。
                             effectiveFps = profile.pxcVariant == .easyConnLegacy ? 30 : ((profile == .fiveInch || isVoge250RR) ? size.fps : profile.fps)
-                            effectiveBitrate = profile.pxcVariant == .easyConnLegacy ? 6_000_000 : (profile == .fiveInch ? CfmotoProfile.bitrate(for: size.fps) : profile.bitrate)
+                            effectiveBitrate = profile == .fiveInch ? CfmotoProfile.bitrate(for: size.fps) : profile.bitrate
                             encoder?.invalidate()
                             encoder = nil
                             lastKeyframe = -.infinity
@@ -374,7 +374,7 @@ final class CfmotoOutput {
                                     refreshStalledPull(at: now)
                                 }
                                 guard let image = nextImage() else { return nil }
-                                let frame = encode(image, at: now, forceKeyframe: first)
+                                let frame = encode(image, at: now, forceKeyframe: first || conn.needsLegacyKeyframe)
                                 if recoversStalledPull {
                                     pullWatchdog.recordEncodeOutcome(succeeded: frame != nil, at: now)
                                 }
@@ -402,7 +402,7 @@ final class CfmotoOutput {
                                 }
                                 guard let recovered else { throw TailingError.timeout("等待 H.264 编码画面") }
                                 if first { progress?(.encoded) }
-                                try conn.sendH264(recovered.data, keyframe: recovered.isKeyframe)
+                                guard try conn.sendH264(recovered.data, keyframe: recovered.isKeyframe) else { continue }
                                 retryAttempt = 0; disconnectedSince = nil
                                 if first && profile.pxcVariant != .easyConnLegacy { progress?(.sent) }
                                 first = false
@@ -410,7 +410,7 @@ final class CfmotoOutput {
                                 continue
                             }
                             if first { progress?(.encoded) }
-                            try conn.sendH264(result.data, keyframe: result.isKeyframe)
+                            guard try conn.sendH264(result.data, keyframe: result.isKeyframe) else { continue }
                             retryAttempt = 0; disconnectedSince = nil
                             if first && profile.pxcVariant != .easyConnLegacy { progress?(.sent) }
                             first = false

@@ -3,10 +3,10 @@ import Foundation
 import OpenCfMotoCore
 
 /// Runs the OpenCfMoto session engine found in the 1.0.86 source lineage.
-/// The existing output/encoder calls remain synchronous; socket handlers and pull queues are the real engine.
+/// Match the synchronous encoder to the async media sockets, one reply per live 114.
 final class EasyConnLegacyBridge: VideoFrameSource, @unchecked Sendable {
     private let condition = NSCondition()
-    private let frames = FrameQueue(capacity: 6)
+    private let bitrate: Int
     private let localIP: String
     private let targetIP: String
     private let port: UInt16
@@ -21,23 +21,34 @@ final class EasyConnLegacyBridge: VideoFrameSource, @unchecked Sendable {
     private let profile: BikeProfileID
     private var canvas: VideoCanvas?
     private var started = false
-    private var requests = 0
-    private var queued = 0
+    // The dashboard can repeat 112 on 10921 while 10920 is awaiting a frame.
+    // Keep each 114 and its waiter together so a reset cannot lose a pull, or
+    // leave a spare encoder credit behind after a timeout.
+    private typealias Reply = CheckedContinuation<EncodedFrame?, Never>
+    private var pulls: [(id: UInt64, reply: Reply)] = []
+    private var nextID: UInt64 = 0
+    private var requireIDR = true
+    private var submitted = 0
     private var sent = 0
     private var stateText = "未启动"
 
     init(localIP: String, targetIP: String, port: UInt16, phone: TailingPhoneInfo, profile: BikeProfileID = .legacy,
-         captureSize: (width: Int, height: Int)? = nil,
+         bitrate: Int = 6_000_000, captureSize: (width: Int, height: Int)? = nil,
          log: @escaping (String) -> Void) {
         self.localIP = localIP; self.targetIP = targetIP; self.port = port
         self.phone = phone; self.profile = profile; self.log = log
-        self.captureSize = captureSize
+        self.bitrate = bitrate; self.captureSize = captureSize
     }
 
     var mediaSize: PxcConnection.MediaSize {
         condition.lock(); defer { condition.unlock() }
         let size = canvas ?? .defaultLandscape
         return .init(width: size.width, height: size.height, fps: 30)
+    }
+
+    var needsKeyframe: Bool {
+        condition.lock(); defer { condition.unlock() }
+        return requireIDR
     }
 
     var hasWrittenVideo: Bool {
@@ -47,7 +58,7 @@ final class EasyConnLegacyBridge: VideoFrameSource, @unchecked Sendable {
 
     var diagnosticState: String {
         condition.lock(); defer { condition.unlock() }
-        return "EasyConn legacy：状态=\(stateText)，画布=\(canvas.map { "\($0.width)×\($0.height)" } ?? "未收到")，开流=\(started)，待处理拉帧=\(requests)，提交队列=\(queued)，已写入TCP=\(sent)，关键帧门=\(frames.isGateClosed)，关闭=\(closed)"
+        return "EasyConn legacy：状态=\(stateText)，画布=\(canvas.map { "\($0.width)×\($0.height)" } ?? "未收到")，开流=\(started)，待处理拉帧=\(pulls.count)，已交付帧=\(submitted)，已写入TCP=\(sent)，关键帧门=\(requireIDR)，关闭=\(closed)"
     }
 
     func start() throws {
@@ -62,8 +73,8 @@ final class EasyConnLegacyBridge: VideoFrameSource, @unchecked Sendable {
         options.wifiInterfaceName = interfaces.first?.name
         options.timings.errorRearmInterval = nil
         options.timings.portScanRange = port...port
-        options.encoderParameters = { _, _ in
-            EncoderParameters(bitrate: 6_000_000, frameRate: 30, keyframeIntervalSeconds: 1,
+        options.encoderParameters = { [bitrate] _, _ in
+            EncoderParameters(bitrate: bitrate, frameRate: 30, keyframeIntervalSeconds: 1,
                               forceBaseline: true, repeatLastFrameAfter: 0.35)
         }
         let initialCanvas = captureSize.map { size in
@@ -96,7 +107,7 @@ final class EasyConnLegacyBridge: VideoFrameSource, @unchecked Sendable {
                 self?.handle(event)
             }
         }
-        log("[EasyConn legacy] 启动：本机=\(localIP)，仪表=\(targetIP):\(port)，控制/媒体=OpenCfMoto，profile=\(profile.rawValue)，6Mbps/30FPS/Baseline3.1")
+        log("[EasyConn legacy] 启动：本机=\(localIP)，仪表=\(targetIP):\(port)，控制/媒体=OpenCfMoto，profile=\(profile.rawValue)，\(bitrate)bps/30FPS/Baseline3.1")
         engine.start()
         let deadline = Date().addingTimeInterval(30)
         while !closed && failure == nil && (canvas == nil || !started) {
@@ -118,6 +129,8 @@ final class EasyConnLegacyBridge: VideoFrameSource, @unchecked Sendable {
         switch event {
         case .state(let state):
             stateText = state.description
+            // The engine enters streaming on its first successful socket write.
+            if case .streaming = state { sent = max(1, sent) }
             message = "[EasyConn 阶段] \(state.description)"
             if case .failed(let error) = state { failure = TailingError.protocolFailure(error.description) }
         case .canvas(let value): canvas = value
@@ -142,37 +155,85 @@ final class EasyConnLegacyBridge: VideoFrameSource, @unchecked Sendable {
         condition.broadcast(); condition.unlock()
     }
     func resynchronize() {
-        frames.resynchronize()
-        condition.lock(); requests = 0; condition.broadcast(); condition.unlock()
+        condition.lock()
+        requireIDR = true
+        condition.broadcast()
+        condition.unlock()
     }
+
     func nextFrame(timeout: TimeInterval) async -> EncodedFrame? {
-        notePull()
-        return await frames.next(timeout: timeout)
+        await withCheckedContinuation { reply in
+            condition.lock()
+            guard !closed, failure == nil else {
+                condition.unlock()
+                reply.resume(returning: nil)
+                return
+            }
+            nextID &+= 1
+            let id = nextID
+            pulls.append((id, reply))
+            condition.broadcast()
+            condition.unlock()
+            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { [weak self] in
+                self?.expirePull(id)
+            }
+        }
     }
-    private func notePull() {
-        condition.lock(); requests += 1; condition.broadcast(); condition.unlock()
+
+    private func expirePull(_ id: UInt64) {
+        condition.lock()
+        guard let index = pulls.firstIndex(where: { $0.id == id }) else { condition.unlock(); return }
+        let reply = pulls.remove(at: index).reply
+        requireIDR = true
+        condition.unlock()
+        reply.resume(returning: nil)
     }
+
     func mediaStopped() {
-        condition.lock(); started = false; requests = 0; condition.broadcast(); condition.unlock()
-        frames.resynchronize()
+        condition.lock()
+        started = false
+        requireIDR = true
+        let pending = pulls
+        pulls.removeAll()
+        condition.broadcast()
+        condition.unlock()
+        for pull in pending { pull.reply.resume(returning: nil) }
     }
+
+    // The single encoder consumes the pull only when a usable frame is ready.
     func waitForH264Request() throws {
         condition.lock(); defer { condition.unlock() }
         let deadline = Date().addingTimeInterval(10)
-        while requests == 0 && !closed && failure == nil {
+        while pulls.isEmpty && !closed && failure == nil {
             if !condition.wait(until: deadline) { throw TailingError.timeout("EasyConn legacy 未收到仪表114拉帧请求，阶段：\(stateText)") }
         }
         try checkLocked()
-        requests -= 1
     }
-    func sendH264(_ data: Data, keyframe: Bool) throws {
-        try checkHealth()
+
+    @discardableResult
+    func sendH264(_ data: Data, keyframe: Bool) throws -> Bool {
         guard data.count > 4, data.count <= 8 * 1024 * 1024, data.prefix(4) == Data([0,0,0,1]) else {
             throw TailingError.protocolFailure("EasyConn H.264 Annex B 无效")
         }
-        frames.push(EncodedFrame(accessUnit: data, isKeyframe: keyframe))
-        condition.lock(); queued += 1; condition.unlock()
+        let idr = keyframe && OpenCfMotoCore.AnnexB.containsIDR(annexB: data)
+        let delivery: (reply: Reply, refreshed: Bool)? = try condition.withLock {
+            try checkLocked()
+            // A 112 may race with VideoToolbox. Keep this pull for an IDR retry,
+            // even when CarPlay is displaying a static page.
+            guard !pulls.isEmpty, !requireIDR || idr else { return nil }
+            let refreshed = requireIDR && submitted > 0
+            requireIDR = false
+            submitted += 1
+            return (pulls.removeFirst().reply, refreshed)
+        }
+        guard let delivery else { return false }
+        delivery.reply.resume(returning: EncodedFrame(accessUnit: data, isKeyframe: idr))
+        if delivery.refreshed && profile == .motoplayLandscape {
+            log("[EasyConn] 已向仪表拉帧请求交付新的关键帧")
+        }
+        return true
     }
+
     func checkHealth() throws {
         condition.lock(); defer { condition.unlock() }; try checkLocked()
     }
@@ -188,7 +249,8 @@ final class EasyConnLegacyBridge: VideoFrameSource, @unchecked Sendable {
         let task = eventTask; eventTask = nil
         let sub = subscription; subscription = nil
         condition.broadcast(); condition.unlock()
-        engine?.stop(); task?.cancel(); frames.close()
+        mediaStopped()
+        engine?.stop(); task?.cancel()
         if let sub { OpenCfMotoCore.Log.shared.unsubscribe(sub) }
         log("[EasyConn 恢复] 本轮连接已关闭，10920/10921/10922 监听已释放")
     }

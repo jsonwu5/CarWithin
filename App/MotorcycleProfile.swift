@@ -324,7 +324,7 @@ enum MotorcycleProfile: String, CaseIterable {
         if motoplayInitialCanvas != nil {
             return .init(width: width, height: height, fps: 30, bitrate: 6_000_000,
                          label: title, discoversEasyConn: true, pxcVariant: .easyConnLegacy,
-                         usesAdvancedEasyConnProfile: self == .cfmoto800NKAdvanced)
+                         legacyProfile: self == .cfmoto800NKAdvanced ? .nkAdvanced : .legacy)
         }
         if self == .zontes150D {
             return .init(width: width, height: height, fps: 30, bitrate: 3_500_000, label: title,

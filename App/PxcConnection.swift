@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(OpenCfMotoCore)
+import enum OpenCfMotoCore.BikeProfileID
+#endif
 
 /// 春风 CFMOTO 仪表（MotoPlay / EasyConn / PXC）会话。
 ///
@@ -8,6 +11,12 @@ import Foundation
 /// 3. 仪表反过来连回手机的三个端口，在 10922 上驱动控制握手（通道选择、身份、SN 校验）；
 /// 4. 10921 上仪表下发采集配置与开流请求，10920 上仪表用 114 逐帧"拉"裸 H.264。
 final class PxcConnection: @unchecked Sendable {
+    #if canImport(OpenCfMotoCore)
+    typealias LegacyProfile = BikeProfileID
+    #else
+    enum LegacyProfile { case legacy, nkAdvanced, motoplayLandscape }
+    #endif
+
     enum Variant: Equatable {
         case standard, standardHeartbeat, storr500, ns150la, ns125la, ns150gx25, yilianTravel, qj600RS, ufr150vvl, easyConnLegacy, zontes150D, cfmoto800MTX, voge250RR, nwt150Pro2025, cfmoto800NK, rc401
 
@@ -145,7 +154,7 @@ final class PxcConnection: @unchecked Sendable {
          packageOverride: String? = nil,
          legacyCaptureSize: (width: Int, height: Int)? = nil,
          heartbeatInterval: TimeInterval = 2.0,
-         usesAdvancedEasyConnProfile: Bool = false,
+         legacyProfile: LegacyProfile = .legacy, legacyBitrate: Int = 6_000_000,
          instrumentTouchEnabled: Bool = false,
          log: @escaping (String) -> Void) {
         self.heartbeatInterval = heartbeatInterval
@@ -166,7 +175,8 @@ final class PxcConnection: @unchecked Sendable {
         if variant == .easyConnLegacy {
             let destination = targetIP.isEmpty ? (Self.gateway(for: localIP) ?? "") : targetIP
             legacy = EasyConnLegacyBridge(localIP: localIP, targetIP: destination, port: Port.probe,
-                                          phone: phone, profile: usesAdvancedEasyConnProfile ? .nkAdvanced : .legacy, captureSize: legacyCaptureSize, log: log)
+                                          phone: phone, profile: legacyProfile, bitrate: legacyBitrate,
+                                          captureSize: legacyCaptureSize, log: log)
         }
         #endif
     }
@@ -178,6 +188,14 @@ final class PxcConnection: @unchecked Sendable {
         #endif
         condition.lock(); defer { condition.unlock() }
         return negotiated
+    }
+
+    var needsLegacyKeyframe: Bool {
+        #if canImport(OpenCfMotoCore)
+        return legacy?.needsKeyframe ?? false
+        #else
+        return false
+        #endif
     }
 
     var hasWrittenLegacyVideo: Bool {
@@ -1008,9 +1026,10 @@ final class PxcConnection: @unchecked Sendable {
         }
     }
 
-    func sendH264(_ accessUnit: Data, keyframe: Bool = false) throws {
+    @discardableResult
+    func sendH264(_ accessUnit: Data, keyframe: Bool = false) throws -> Bool {
         #if canImport(OpenCfMotoCore)
-        if let legacy { try legacy.sendH264(accessUnit, keyframe: keyframe); return }
+        if let legacy { return try legacy.sendH264(accessUnit, keyframe: keyframe) }
         #endif
         guard accessUnit.count > 4, accessUnit.count <= 8 * 1_024 * 1_024,
               accessUnit.prefix(4) == Data([0, 0, 0, 1]) else {
@@ -1039,6 +1058,7 @@ final class PxcConnection: @unchecked Sendable {
             condition.lock(); let target = p2cChannel; condition.unlock()
             if let target { try sendSwitchFront(target) }
         }
+        return true
     }
 
     func sendEmptyFrame() throws {
