@@ -727,7 +727,16 @@ final class ReceiverViewController: UIViewController, CLLocationManagerDelegate 
     /// 仪表自己出画面时，本机预览只是额外负担：离开 App 后暂停解码，也不再开画中画。
     private var pausesLocalPreviewWhenInactive: Bool { outputMode == .zeehoSEPlus || outputMode == .zeehoAE4i || outputMode == .zeehoAE5i || outputMode == .zeehoAE6 || outputMode == .zeehoAE3 }
     /// NS125LA 实车上，关闭音频能力时 iPhone 没有请求视频流。
-    private var audioRequiredForInstrument: Bool { outputMode == .sundiroNS125LA || outputMode == .zongshenRT150E || outputMode == .ufr150vvl || outputMode.motorcycleProfile?.pxcProfile.pxcVariant == .easyConnLegacy }
+    private var audioRequiredForInstrument: Bool {
+        // The local CarAudio loop can force the speaker and displace the dash's
+        // Bluetooth volume route. Negotiate video only when that input is requested.
+        if outputMode == .cfmoto450SRS2023, modeControl.selectedSegmentIndex == 1,
+           !projectionStyle.standalone, UserDefaults.standard.bool(forKey: handlebarPreference("volume")) {
+            return false
+        }
+        return outputMode == .sundiroNS125LA || outputMode == .zongshenRT150E || outputMode == .ufr150vvl
+            || outputMode.motorcycleProfile?.pxcProfile.pxcVariant == .easyConnLegacy
+    }
     private var carLinkHandoff: CarLinkPreparedNetwork?
     private let carLinkHeadUnitAddressField = UITextField()
     private weak var carLinkPairingAlert: UIAlertController?

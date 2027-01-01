@@ -32,6 +32,7 @@ restore = between('        let savedOutput = defaults.object(forKey: "headUnitOu
 save_id = next(line for line in source.splitlines() if '"headUnitOutputV2"' in line and '.set(' in line)
 methods = '\n'.join(member(s) for s in (
     'private enum HeadUnitOutput: Int', 'private var outputMode: HeadUnitOutput',
+    'private func handlebarPreference(', 'private var audioRequiredForInstrument:',
     'private var motorcycleAddressKey:', 'private func loadMotorcycleAddress()',
     '@objc private func saveMotorcycleAddress()'))
 # Other tests in this binary supply MotorcycleProfile and the actual display profile.
@@ -48,6 +49,9 @@ final class KoveSettingsFixture {
     let vehiclePresets: [Imported] = []
     let importedVehicle: Imported? = nil
     final class Field { var text: String?; var selectedSegmentIndex = 0 }
+    struct Projection { var standalone = false }
+    var projectionStyle = Projection()
+    let modeControl = Field()
     let defaults: UserDefaults
     init(defaults: UserDefaults) { self.defaults = defaults }
     let headUnitOutput = Field(), motorcycleAddressField = Field()
@@ -149,10 +153,26 @@ code += '    func checkBrands() {\n' + brands + '''
         motorcycleAddressField.text = "192.0.2.65"
         select(.cfmoto450SRS2023)
         precondition(motorcycleAddressField.text == "")
+        modeControl.selectedSegmentIndex = 1
+        precondition(audioRequiredForInstrument)
+        defaults.set(true, forKey: handlebarPreference("remote"))
+        precondition(audioRequiredForInstrument)
+        defaults.set(true, forKey: handlebarPreference("volume"))
+        precondition(!audioRequiredForInstrument)
+        projectionStyle.standalone = true
+        precondition(audioRequiredForInstrument)
+        projectionStyle.standalone = false
+        modeControl.selectedSegmentIndex = 0
+        precondition(audioRequiredForInstrument)
+        modeControl.selectedSegmentIndex = 1
         motorcycleAddressField.text = "192.0.2.86"
         select(.cfmoto450NK)
+        precondition(!defaults.bool(forKey: handlebarPreference("remote")))
+        defaults.set(true, forKey: handlebarPreference("volume"))
+        precondition(audioRequiredForInstrument)
         precondition(motorcycleAddressField.text == "192.0.2.65")
         select(.cfmoto450SRS2023)
+        precondition(!audioRequiredForInstrument && defaults.bool(forKey: handlebarPreference("remote")))
         precondition(motorcycleAddressField.text == "192.0.2.86")
         select(.kove450RR)
         motorcycleAddressField.text = "192.0.2.11"; eryaVideoPortField.text = "12011"; eryaControlPortField.text = "12013"
