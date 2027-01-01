@@ -5363,12 +5363,16 @@ extension ReceiverViewController {
                 actions.values[gesture] = CarPlayControl(rawValue: raw)
             }
         }
+        if outputMode == .cfmoto450SRS2023 {
+            actions.values[.doubleUp] = nil
+            actions.values[.doubleDown] = nil
+        }
         return actions
     }
 
     private var handlebarActions: HandlebarBluetoothControl.Actions {
         switch handlebarMapping {
-        case .navigation: .navigation
+        case .navigation: outputMode == .cfmoto450SRS2023 ? .directNavigation : .navigation
         case .siriHome: .siriHome
         case .custom: customHandlebarActions()
         }
@@ -5400,7 +5404,7 @@ extension ReceiverViewController {
             host: view)
         if srs {
             let ports = AVAudioSession.sharedInstance().currentRoute.outputs.map { $0.portType.rawValue }.joined(separator: ",")
-            log("450SR-S 车把：音量开关=\(volume)，音量监听=\(handlebarBluetooth.listening)，媒体与方向键=\(remote)，双击窗口=\(Int(HandlebarTapDetector.Configuration.cfmoto450SRS.doubleWindow * 1000))ms，输出=\(ports)")
+            log("450SR-S 车把：音量开关=\(volume)，音量监听=\(handlebarBluetooth.listening)，媒体与方向键=\(remote)，输出=\(ports)")
         }
     }
 
@@ -5436,7 +5440,10 @@ extension ReceiverViewController {
             let slider = MPVolumeView()
             slider.showsRouteButton = false
             slider.heightAnchor.constraint(greaterThanOrEqualToConstant: 36).isActive = true
-            var sections = [SettingsSection(headUnitOutput.selectedTitle, footer: CWL("设置按档位保存。经典模式单击上下移动，双击确认或返回。Siri＋主页模式下，单击音量＋唤出 Siri，单击音量－回主页。"), [
+            let mappingHint = outputMode == .cfmoto450SRS2023
+                ? CWL("设置按档位保存。450SR-S 的经典模式短按上、下移动焦点，长按上确认、长按下返回；该车把不支持双击。Siri＋主页模式仍使用短按音量键。")
+                : CWL("设置按档位保存。经典模式单击上下移动，双击确认或返回。Siri＋主页模式下，单击音量＋唤出 Siri，单击音量－回主页。")
+            var sections = [SettingsSection(headUnitOutput.selectedTitle, footer: mappingHint, [
                 .control(CWL("音量键控制"), icon: ("speaker.wave.2", .systemBlue), volume),
                 .control(CWL("按键映射"), icon: ("checkmark.circle", .systemBlue), mapping),
                 .control(CWL("音量自动拨回"), icon: ("arrow.uturn.backward.circle", .systemBlue), restore)
@@ -5450,15 +5457,18 @@ extension ReceiverViewController {
                 if !handlebarBluetooth.hasBluetoothOutput {
                     route.append(.info(CWL("未检测到蓝牙音频输出"), ""))
                 }
-                sections.insert(SettingsSection(footer: CWL("停车后先配对仪表蓝牙，并选它作为声音输出。打开音量键控制后重新启动投屏，声音由 iPhone 输出。经典模式下单击上下移动，双击上确认，双击下返回。"), route), at: 0)
-                sections.append(SettingsSection(footer: CWL("媒体键由 iOS 分配，可能影响耳机和音乐控制。试长按上、下或确认。前台也支持方向键、回车和退出键。仪表未发送的按键无法直接使用。"), [
+                sections.insert(SettingsSection(footer: CWL("停车后先配对仪表蓝牙，并选它作为声音输出。打开音量键控制后重新启动投屏，声音由 iPhone 输出。450SR-S 短按上、下移动焦点；开启媒体键后长按上确认、长按下返回，长按 OK 也会确认。该车把不支持双击。"), route), at: 0)
+                sections.append(SettingsSection(footer: CWL("媒体键需要 iOS 将 CarWithin 设为正在播放应用，可能影响耳机和音乐控制。开启后长按上确认、长按下返回，长按 OK 确认；关闭或停止投屏会解除。前台也支持方向键、回车和退出键。"), [
                     .control(CWL("媒体键与方向键"), icon: ("gamecontroller", .systemBlue), remote)
                 ]))
             }
             if handlebarMapping == .custom {
                 let available: [CarPlayControl?] = [nil] + CarPlayControl.allCases.map(Optional.some)
                 let actions = customHandlebarActions()
-                let rows = HandlebarBluetoothControl.Gesture.allCases.map { gesture in
+                let gestures: [HandlebarBluetoothControl.Gesture] = outputMode == .cfmoto450SRS2023
+                    ? [.up, .down]
+                    : HandlebarBluetoothControl.Gesture.allCases
+                let rows = gestures.map { gesture in
                     let menu = ChoiceMenu(items: available.map { $0?.title ?? CWL("不映射") }, wrapsTitle: true)
                     menu.selectedSegmentIndex = available.firstIndex(of: actions.values[gesture]) ?? 0
                     let key = handlebarPreference("action." + gesture.rawValue)

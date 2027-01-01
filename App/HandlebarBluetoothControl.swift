@@ -36,6 +36,7 @@ final class HandlebarBluetoothControl {
     struct Actions: Equatable {
         var values: [Gesture: CarPlayControl]
         static let navigation = Self(values: [.up: .knobPrevious, .down: .knobNext, .doubleUp: .select, .doubleDown: .back])
+        static let directNavigation = Self(values: [.up: .knobPrevious, .down: .knobNext])
         static let siriHome = Self(values: [.up: .siri, .down: .home])
         static let confirmBack = Self(values: [.up: .select, .down: .back])
     }
@@ -289,10 +290,9 @@ final class HandlebarBluetoothControl {
     }
 
     private func handleVolumeTap(up: Bool, old: Float, new: Float) {
-        let delta = new - old
         onVolumeTap?(up, old, new)
         let allowsDouble = actions.values[up ? .doubleUp : .doubleDown] != nil
-        if !allowsDouble, !tapConfiguration.recognizesConfirm {
+        if !allowsDouble {
             cancelTapDeadline()
             tapDetector = HandlebarTapDetector(tapConfiguration)
             if let single = actions.values[up ? .up : .down] { onControl?(single) }
@@ -300,8 +300,7 @@ final class HandlebarBluetoothControl {
             return
         }
         let now = ProcessInfo.processInfo.systemUptime
-        let outputs = tapDetector.receive(
-            up: up, delta: delta, at: now, allowsDouble: allowsDouble)
+        let outputs = tapDetector.receive(up: up, at: now, allowsDouble: allowsDouble)
         dispatch(outputs)
         scheduleTapDeadline()
     }
@@ -315,11 +314,7 @@ final class HandlebarBluetoothControl {
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.tapGeneration == generation else { return }
             self.tapDeadline = nil
-            let wasBurst = self.tapDetector.isSuppressingBurst
             self.dispatch(self.tapDetector.tick(at: ProcessInfo.processInfo.systemUptime))
-            if wasBurst, self.tapDetector.nextDeadline == nil {
-                self.restorePendingVolume()
-            }
             self.scheduleTapDeadline()
         }
         tapDeadline = work
@@ -342,9 +337,6 @@ final class HandlebarBluetoothControl {
                     onLog?("车把双击识别 → " + control.title)
                     onControl?(control)
                 }
-            case .confirm:
-                onLog?("车把确认键识别 → " + CarPlayControl.select.title)
-                onControl?(.select)
             }
         }
         if !outputs.isEmpty { restorePendingVolume() }

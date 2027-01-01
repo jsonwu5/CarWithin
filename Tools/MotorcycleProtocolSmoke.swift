@@ -106,7 +106,7 @@ final class ThinkerRideBLE {
         var handlebar = CfmotoSRSHandlebar()
         let keys: [(CfmotoSRSHandlebar.Input, CarPlayControl)] = [
             (.up, .knobPrevious), (.down, .knobNext), (.enter, .select), (.back, .back),
-            (.nextTrack, .knobPrevious), (.previousTrack, .knobNext),
+            (.previousTrack, .select), (.nextTrack, .back),
             (.play, .select), (.pause, .select), (.toggle, .select)
         ]
         for (i, pair) in keys.enumerated() {
@@ -125,47 +125,6 @@ final class ThinkerRideBLE {
         try expect(taps.receive(up: false, at: 11.18, allowsDouble: true) == [.double(up: false)],
                    "two down taps inside 240 ms form one double-tap without volume restore interference")
         try expect(taps.receive(up: false, at: 12, allowsDouble: true).isEmpty, "a new down tap waits for its own gesture")
-        var burst = HandlebarTapDetector(.cfmoto450SRS)
-        try expect(burst.receive(up: true, at: 20, allowsDouble: true).isEmpty, "confirmation burst starts")
-        try expect(burst.receive(up: true, at: 20.008, allowsDouble: true).isEmpty,
-                   "two confirmation reports are not mistaken for a double-tap")
-        try expect(burst.receive(up: true, at: 20.016, allowsDouble: true) == [.confirm],
-                   "three rapid reports identify one confirmation key")
-        var confirmOutputs: [HandlebarTapDetector.Output] = []
-        for step in 3..<20 {
-            confirmOutputs += burst.receive(up: true, at: 20 + Double(step) * 0.008, allowsDouble: true)
-        }
-        try expect(confirmOutputs.isEmpty, "confirmation tail is suppressed after the first action")
-        try expect(burst.tick(at: 20.313).isEmpty && burst.nextDeadline == nil,
-                   "confirmation burst expires quietly without a delayed single-tap")
-        var duplicate = HandlebarTapDetector(.cfmoto450SRS)
-        try expect(duplicate.receive(up: true, at: 30, allowsDouble: true).isEmpty, "single tap with a duplicate starts")
-        try expect(duplicate.receive(up: true, at: 30.008, allowsDouble: true).isEmpty,
-                   "two-report duplicate is held until the burst gap closes")
-        try expect(duplicate.tick(at: 30.053).isEmpty, "two-report duplicate collapses back to one pending tap")
-        try expect(duplicate.tick(at: 30.241) == [.single(up: true)],
-                   "two-report duplicate produces one single-tap instead of a double")
-        var noDouble = HandlebarTapDetector(.cfmoto450SRS)
-        try expect(noDouble.receive(up: true, at: 40, allowsDouble: false).isEmpty,
-                   "even without a double mapping, confirmation waits briefly for a burst")
-        try expect(noDouble.tick(at: 40.061) == [.single(up: true)],
-                   "without a double mapping a normal tap remains responsive")
-        var magnitude = HandlebarTapDetector(.cfmoto450SRS)
-        try expect(magnitude.receive(up: true, delta: 0.10, at: 50, allowsDouble: true).isEmpty,
-                   "one 10 percent volume step remains a pending single-tap")
-        magnitude = HandlebarTapDetector(.cfmoto450SRS)
-        try expect(magnitude.receive(up: true, delta: 0.15, at: 51, allowsDouble: true) == [.double(up: true)],
-                   "one consolidated 15 percent increase identifies a double-up")
-        magnitude = HandlebarTapDetector(.cfmoto450SRS)
-        try expect(magnitude.receive(up: false, delta: -0.15, at: 52, allowsDouble: true) == [.double(up: false)],
-                   "one consolidated 15 percent decrease identifies a double-down")
-        magnitude = HandlebarTapDetector(.cfmoto450SRS)
-        try expect(magnitude.receive(up: true, delta: 0.25, at: 53, allowsDouble: true) == [.confirm],
-                   "one consolidated 25 percent increase identifies a confirmation key")
-        magnitude = HandlebarTapDetector(.cfmoto450SRS)
-        try expect(magnitude.receive(up: true, delta: 0.15, at: 54, allowsDouble: false).isEmpty &&
-                   magnitude.tick(at: 54.061) == [.single(up: true)],
-                   "large increase without a double mapping stays a single command")
         let srs = sr.pxcProfile
         try expect(MotorcycleProfile.allCases.filter { $0.pxcProfile.legacyProfile == .motoplayLandscape } == [sr] &&
                    srs.width == 800 && srs.height == 400 && srs.fps == 30 && srs.bitrate == 4_194_304 &&
